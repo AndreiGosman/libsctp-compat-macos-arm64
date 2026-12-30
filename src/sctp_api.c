@@ -79,52 +79,47 @@ ssize_t lsc_sendv(struct lsc_conn *c, const void *msg, size_t len,
 	dst = lsc_fix_sa_local(to, tolen, &ss);
 
 	/*
-	 * An association identified only by its id is not enough to reach the
-	 * peer when UDP encapsulation is in use. usrsctp then takes the
-	 * encapsulation port from the association rather than from the socket,
-	 * and an association accepted from an incoming INIT does not carry one,
-	 * so the reply leaves as bare SCTP and is lost. The send still reports
-	 * success, which makes it look like the peer stopped answering.
+	 * A send by association id alone did not reach the peer under UDP
+	 * encapsulation: usrsctp takes the encapsulation port from the
+	 * association, and an association accepted from an incoming INIT did not
+	 * carry one, so the datagram left as bare SCTP and was lost while the
+	 * send still reported success. An earlier fix read the peer address with
+	 * getpaddrs and sent by address instead. That works for a single
+	 * association, but on a one-to-many socket several associations can share
+	 * one peer address (a peer that reconnects on the same UDP encapsulation
+	 * port is the case that matters), and a send by address cannot tell them
+	 * apart: usrsctp picks one, often a stale association whose peer is gone,
+	 * and the datagram is lost again.
 	 *
-	 * Supplying the address as well puts the send back on the path that
-	 * honours the socket's setting. The lookup costs an allocation per
-	 * send, which is acceptable on the control plane this serves; callers
-	 * that pass an address already skip it.
+	 * Give the association its own remote encapsulation port, then send by
+	 * association id. usrsctp now has the port it was missing and delivers to
+	 * exactly that association, a stale sibling on the same address included.
+	 * The setsockopt is idempotent and this is the control plane, so the per
+	 * send cost is fine. With no encapsulation (kernel SCTP) the id alone
+	 * already reaches the peer, so nothing is set.
 	 */
 	if (dst == NULL && assoc_id != 0) {
-		struct sockaddr *paddrs = NULL;
-		int              n      = usrsctp_getpaddrs(c->us, assoc_id, &paddrs);
+		uint16_t rport = lsc_encaps_remote_port();
 
-		lsc_log("send by assoc %u: getpaddrs -> %d", assoc_id, n);
+		if (rport != 0) {
+			struct sctp_udpencaps enc;
 
-		if (n > 0 && paddrs != NULL) {
-			socklen_t plen = 0;
-
-			switch (paddrs->sa_family) {
-			case AF_INET:
-				plen = sizeof(struct sockaddr_in);
-				break;
-			case AF_INET6:
-				plen = sizeof(struct sockaddr_in6);
-				break;
-			default:
-				break;
-			}
-			if (plen > 0 && plen <= sizeof(ss)) {
-				/* Normalise sa_len as for any other address:
-				 * usrsctp reads it and what getpaddrs returns
-				 * is not guaranteed to carry one. */
-				dst   = lsc_fix_sa_local(paddrs, plen, &ss);
-				tolen = plen;
-				lsc_log("send by assoc %u: peer family %d len %u",
-				        assoc_id, (int)paddrs->sa_family, (unsigned)plen);
-				/* Clear the id: given both, usrsctp resolves by
-				 * association and the address is ignored, which
-				 * is the path that loses the encapsulation port. */
-				info.snd_assoc_id = 0;
-			}
-			usrsctp_freepaddrs(paddrs);
+			memset(&enc, 0, sizeof(enc));
+			enc.sue_assoc_id          = assoc_id;
+			enc.sue_address.ss_family = (sa_family_t)c->domain;
+			enc.sue_address.ss_len    = sizeof(enc.sue_address);
+			enc.sue_port              = htons(rport);
+			if (usrsctp_setsockopt(c->us, IPPROTO_SCTP,
+			                       SCTP_REMOTE_UDP_ENCAPS_PORT, &enc,
+			                       sizeof(enc)) != 0)
+				lsc_log("send by assoc %u: cannot set per-association "
+				        "encapsulation port: %s", assoc_id, strerror(errno));
+			else
+				lsc_log("send by assoc %u: encapsulation port %u set",
+				        assoc_id, (unsigned)rport);
 		}
+		/* dst stays NULL and info.snd_assoc_id keeps assoc_id, so the send
+		 * resolves by association. */
 	}
 
 	/*

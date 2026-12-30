@@ -3,6 +3,25 @@
 Versions are git tags. Each entry lists what changed for a caller and the
 symptom that made the change necessary.
 
+## v0.4.2, 2026-12-30
+
+- On a one-to-many socket, a send addressed by association id alone (no
+  destination address) now reaches that exact association under UDP
+  encapsulation. usrsctp reads the remote encapsulation port from the
+  association, and an association accepted from an incoming INIT did not carry
+  one, so the datagram left as bare SCTP and was lost while the send still
+  reported success. An earlier fix read the peer address with `getpaddrs` and
+  sent by address instead. That is correct for a single association, but on a
+  one-to-many socket several associations can share one peer address, as when
+  a peer disconnects and reconnects on the same encapsulation port. A send by
+  address cannot tell them apart: usrsctp picks one, often a stale association
+  whose peer is gone, and the datagram is lost again. The send now sets the
+  remote encapsulation port on the association
+  (`SCTP_REMOTE_UDP_ENCAPS_PORT`, idempotent, control-plane cost) and resolves
+  by association id, so it reaches the intended association even when a stale
+  sibling shares the address. With kernel SCTP (no encapsulation) the id alone
+  already reaches the peer, so nothing is set.
+
 ## v0.4.1, 2026-10-02
 
 - `setsockopt(IPPROTO_SCTP, SCTP_EVENTS)` with a length shorter than

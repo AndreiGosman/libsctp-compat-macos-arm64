@@ -136,6 +136,11 @@ ssize_t lsc_sendv(struct lsc_conn *c, const void *msg, size_t len,
                   uint32_t ppid, uint16_t flags, uint16_t stream,
                   uint32_t context, uint32_t assoc_id, int sendflags);
 
+/* The remote UDP encapsulation port in force for this process, or 0 when no
+ * encapsulation is used. The send path sets it per association so a send by
+ * association id reaches the right peer. */
+uint16_t lsc_encaps_remote_port(void);
+
 /* Debug logging, enabled by LIBSCTP_COMPAT_DEBUG=1. */
 void lsc_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 
