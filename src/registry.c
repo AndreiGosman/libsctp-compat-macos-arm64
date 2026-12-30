@@ -366,6 +366,11 @@ static void lsc_unpublish(struct lsc_conn *c)
  * been told which remote port to encapsulate towards. The port given to
  * usrsctp_init governs receive alone.
  */
+uint16_t lsc_encaps_remote_port(void)
+{
+	return g_encaps_port == 0 ? 0 : g_encaps_remote_port;
+}
+
 static void lsc_set_encaps(struct lsc_conn *c)
 {
 	struct sctp_udpencaps enc;
